@@ -1,0 +1,53 @@
+name: Mirror Game Deck updates
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: game-deck-update-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify and mirror the latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          display=${version%.*}
+          temp=$(mktemp -d)
+          exe="78INC-Game-Deck-$version.exe"
+          setup="78INC-Game-Deck-Setup-$display.exe"
+          portable="78INC-Game-Deck-Share-v$display.zip"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$temp" --pattern Update.txt --pattern "$exe" --pattern "$setup" --pattern "$portable"
+          mapfile -t fields < <(tr -d '\r' < "$temp/Update.txt")
+          manifest_version=${fields[0]}
+          sha=${fields[1]}
+          [[ ${#fields[@]} -eq 3 && "$manifest_version" == "$version" && "$sha" =~ ^[[:xdigit:]]{64}$ ]]
+          printf '%s  %s\n' "$sha" "$temp/$exe" | sha256sum --check --status
+          if [[ $(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName) != "$tag" ]]; then
+            echo "A newer release is pending. Its workflow will publish the mirror."
+            exit 0
+          fi
+          cp "$temp/Update.txt" GameDeck-Update.txt
+          cp "$temp/$exe" GameDeck-Update.exe
+          cp "$temp/$setup" GameDeck-Setup.exe
+          cp "$temp/$portable" GameDeck-Portable.zip
+          git add GameDeck-Update.txt GameDeck-Update.exe GameDeck-Setup.exe GameDeck-Portable.zip
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Mirror Game Deck $display"
+          git push origin HEAD:main
